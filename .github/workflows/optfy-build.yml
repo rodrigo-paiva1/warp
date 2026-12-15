@@ -135,6 +135,18 @@ jobs:
           df -h /
           du -sh target || true
 
+      # Optfy branding, applied to the finished bundle so it cannot break the compile:
+      # the app is shown as "Warp Optfy" (Finder, Dock, menu bar). The bundle id
+      # (dev.warp.WarpOss), the warposs:// scheme and ~/.warp-oss stay as upstream.
+      - name: Rename to Warp Optfy
+        run: |
+          test -d "$APP_PATH"
+          plutil -replace CFBundleName -string "Warp Optfy" "$APP_PATH/Contents/Info.plist"
+          plutil -replace CFBundleDisplayName -string "Warp Optfy" "$APP_PATH/Contents/Info.plist"
+          mv "$APP_PATH" "$(dirname "$APP_PATH")/Warp Optfy.app"
+          echo "APP_PATH=$(dirname "$APP_PATH")/Warp Optfy.app" >> "$GITHUB_ENV"
+          du -sh "$(dirname "$APP_PATH")/Warp Optfy.app"
+
       - name: Ad-hoc sign
         run: |
           test -d "$APP_PATH"
@@ -144,12 +156,12 @@ jobs:
           plutil -p "$APP_PATH/Contents/Info.plist" | grep -E "CFBundleIdentifier|CFBundleName|CFBundleExecutable|warposs" || true
 
       - name: Zip the app
-        run: ditto -c -k --keepParent "$APP_PATH" "$RUNNER_TEMP/WarpOss-macos-arm64.zip"
+        run: ditto -c -k --keepParent "$APP_PATH" "$RUNNER_TEMP/WarpOptfy-macos-arm64.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: WarpOss-macos-arm64
-          path: ${{ runner.temp }}/WarpOss-macos-arm64.zip
+          name: WarpOptfy-macos-arm64
+          path: ${{ runner.temp }}/WarpOptfy-macos-arm64.zip
           if-no-files-found: error
           retention-days: 14
