@@ -1,0 +1,22 @@
+# Sonda: que máquinas macOS do GitHub estão disponíveis para este repositório.
+name: Optfy sonda de runners
+on:
+  push:
+    branches: [optfy-sonda]
+permissions:
+  contents: read
+jobs:
+  sonda:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-14, macos-latest, macos-26, macos-15-intel, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - run: |
+          uname -m; sw_vers 2>/dev/null || true
+          sysctl -n hw.ncpu hw.memsize 2>/dev/null || nproc
+          df -h / | tail -1
+          xcodebuild -version 2>/dev/null || true
+          xcrun -sdk macosx metal --version 2>&1 | head -2 || true
