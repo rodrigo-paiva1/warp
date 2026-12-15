@@ -438,9 +438,9 @@ use crate::terminal::cli_agent_sessions::listener::{CLIAgentSessionListener, is_
 #[cfg(not(target_family = "wasm"))]
 use crate::terminal::cli_agent_sessions::plugin_manager::{PluginModalKind, plugin_manager_for};
 use crate::terminal::cli_agent_sessions::{
-    CLIAgentInputEntrypoint, CLIAgentInputState, CLIAgentRichInputCloseReason, CLIAgentSession,
-    CLIAgentSessionContext, CLIAgentSessionStatus, CLIAgentSessionsModel,
-    CLIAgentSessionsModelEvent,
+    CLI_AGENT_STATUS_TEXT_EVENT, CLI_AGENT_STATUS_TEXT_MAX_LINES, CLIAgentInputEntrypoint,
+    CLIAgentInputState, CLIAgentRichInputCloseReason, CLIAgentSession, CLIAgentSessionContext,
+    CLIAgentSessionStatus, CLIAgentSessionsModel, CLIAgentSessionsModelEvent,
 };
 use crate::terminal::color::List;
 use crate::terminal::command_corrections_denylist::COMMAND_CORRECTIONS_PREFERRED_DENYLIST;
@@ -13722,6 +13722,9 @@ impl TerminalView {
                 // The listener's own subscription handles subsequent events; we just
                 // suppress the raw JSON from becoming a toast/desktop notification.
                 if title.as_deref() == Some(CLI_AGENT_NOTIFICATION_SENTINEL) {
+                    if self.maybe_handle_cli_agent_status_text(body, ctx) {
+                        return;
+                    }
                     self.handle_cli_agent_notification(title.as_deref(), body, ctx);
                     return;
                 }
@@ -14091,6 +14094,42 @@ impl TerminalView {
         ctx.notify();
     }
 
+    /// Handles a `warp://cli-agent` OSC 777 payload whose `"event"` is `status_text`: stores
+    /// its `"status_text"` field (at most `CLI_AGENT_STATUS_TEXT_MAX_LINES` lines) for this
+    /// pane's status area, or clears it when the field is missing or blank. Returns `false`
+    /// for every other payload so the regular handling runs.
+    fn maybe_handle_cli_agent_status_text(
+        &mut self,
+        body: &str,
+        ctx: &mut ViewContext<Self>,
+    ) -> bool {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+            return false;
+        };
+        if value.get("event").and_then(|event| event.as_str()) != Some(CLI_AGENT_STATUS_TEXT_EVENT)
+        {
+            return false;
+        }
+
+        let status_text = value
+            .get("status_text")
+            .and_then(|text| text.as_str())
+            .map(|text| {
+                text.lines()
+                    .take(CLI_AGENT_STATUS_TEXT_MAX_LINES)
+                    .collect::<Vec<&str>>()
+                    .join("\n")
+            })
+            .filter(|text| !text.trim().is_empty());
+
+        let view_id = self.view_id;
+        CLIAgentSessionsModel::handle(ctx).update(ctx, |sessions_model, _| {
+            sessions_model.set_status_text(view_id, status_text);
+        });
+        ctx.notify();
+        true
+    }
+
     /// Handles an OSC 777 event with the `warp://cli-agent` sentinel title.
     /// On `session_start`, creates a `CLIAgentSessionListener` that subscribes
     /// to subsequent events from this terminal's PTY.
@@ -14262,7 +14301,6 @@ impl TerminalView {
     fn maybe_auto_open_cli_agent_rich_input(&mut self, ctx: &mut ViewContext<Self>) {
         let ai_settings = AISettings::as_ref(ctx);
         if !*ai_settings.auto_open_rich_input_on_cli_agent_start
-            || !ai_settings.is_any_ai_enabled(ctx)
             || !*ai_settings.should_render_cli_agent_footer
             || !is_rich_input_chip_in_cli_toolbar(ctx)
         {
@@ -14361,7 +14399,6 @@ impl TerminalView {
         // Only applies when the session has a plugin listener (rich status info).
         let ai_settings = AISettings::as_ref(ctx);
         if *ai_settings.auto_toggle_rich_input
-            && ai_settings.is_any_ai_enabled(ctx)
             && *ai_settings.should_render_cli_agent_footer
             && is_rich_input_chip_in_cli_toolbar(ctx)
         {
@@ -25344,6 +25381,46 @@ impl TerminalView {
         .finish()
     }
 
+    /// Renders the status text supplied by the program running in this pane's CLI agent
+    /// session (see `maybe_handle_cli_agent_status_text`), one monospace line per row.
+    /// Returns `None` when there is no session or no text. Plain elements only, so the area
+    /// cannot take focus or handle clicks.
+    fn render_cli_agent_status_text(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let status_text = CLIAgentSessionsModel::as_ref(app).status_text(self.view_id)?;
+        let appearance = Appearance::as_ref(app);
+        let text_color: ColorU = appearance
+            .theme()
+            .sub_text_color(appearance.theme().background())
+            .into();
+
+        let mut lines = Flex::column();
+        for line in status_text.lines().take(CLI_AGENT_STATUS_TEXT_MAX_LINES) {
+            let line = if line.is_empty() {
+                " ".to_owned()
+            } else {
+                line.to_owned()
+            };
+            lines.add_child(
+                Text::new_inline(
+                    line,
+                    appearance.monospace_font_family(),
+                    appearance.monospace_font_size(),
+                )
+                .with_style(Properties::default().weight(appearance.monospace_font_weight()))
+                .with_color(text_color)
+                .finish(),
+            );
+        }
+
+        Some(
+            Container::new(lines.finish())
+                .with_padding_left(self.size_info.padding_x_px().as_f32())
+                .with_padding_right(self.size_info.padding_x_px().as_f32())
+                .with_padding_bottom(4.)
+                .finish(),
+        )
+    }
+
     /// Returns true when cursor rendering should be suppressed because the
     /// CLI agent rich input is open.
     fn should_hide_cli_agent_cursor_cell(&self, app: &AppContext) -> bool {
@@ -29113,6 +29190,13 @@ impl View for TerminalView {
                         column.add_child(
                             self.render_remote_server_loading_footer(&model, appearance, app),
                         );
+                    }
+
+                    // Status text supplied by the CLI agent running in this pane. It is a
+                    // direct child of the pane column, so it stays pinned while the block
+                    // list above scrolls.
+                    if let Some(status_text) = self.render_cli_agent_status_text(app) {
+                        column.add_child(status_text);
                     }
 
                     let stack = Stack::new()

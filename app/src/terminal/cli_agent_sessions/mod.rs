@@ -22,6 +22,14 @@ pub const CTRL_C_CANCEL_WINDOW: Duration = Duration::from_secs(2);
 
 const NEEDS_INPUT_STATUS_MESSAGE: &str = "Agent requires user input";
 
+/// Value of the `"event"` field of a `warp://cli-agent` OSC 777 payload that carries free-form
+/// status text (in its `"status_text"` field) for the pane's status area. It never changes the
+/// session status.
+pub const CLI_AGENT_STATUS_TEXT_EVENT: &str = "status_text";
+
+/// Maximum number of status text lines kept and rendered per pane.
+pub const CLI_AGENT_STATUS_TEXT_MAX_LINES: usize = 6;
+
 /// What caused a session to become [`CLIAgentSessionStatus::Blocked`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockedSource {
@@ -402,6 +410,9 @@ pub struct CLIAgentSessionsModel {
     /// Source of `CtrlCCancelState::armed_token` values. Monotonically increasing;
     /// never reused, so a stale callback can never alias a newer window.
     next_ctrl_c_token: u64,
+    /// Status text supplied by the program running in the pane, keyed by terminal view.
+    /// Kept separate from `CLIAgentSession` like `ctrl_c_cancel_state`. See `set_status_text`.
+    status_texts: HashMap<EntityId, String>,
 }
 
 impl Entity for CLIAgentSessionsModel {
@@ -417,6 +428,35 @@ impl CLIAgentSessionsModel {
             plugin_auto_failures: HashSet::new(),
             ctrl_c_cancel_state: HashMap::new(),
             next_ctrl_c_token: 0,
+            status_texts: HashMap::new(),
+        }
+    }
+
+    /// Returns the status text for this terminal's status area, if a session exists and the
+    /// program running in it supplied one.
+    pub fn status_text(&self, terminal_view_id: EntityId) -> Option<&str> {
+        if !self.sessions.contains_key(&terminal_view_id) {
+            return None;
+        }
+        self.status_texts
+            .get(&terminal_view_id)
+            .map(|text| text.as_str())
+    }
+
+    /// Replaces the status text for this terminal. `None` clears it. Ignored when the terminal
+    /// has no session. Does not touch the session status and emits no event: the caller is
+    /// responsible for re-rendering.
+    pub fn set_status_text(&mut self, terminal_view_id: EntityId, text: Option<String>) {
+        if !self.sessions.contains_key(&terminal_view_id) {
+            return;
+        }
+        match text {
+            Some(text) => {
+                self.status_texts.insert(terminal_view_id, text);
+            }
+            None => {
+                self.status_texts.remove(&terminal_view_id);
+            }
         }
     }
 
@@ -500,6 +540,7 @@ impl CLIAgentSessionsModel {
     pub fn remove_session(&mut self, terminal_view_id: EntityId, ctx: &mut ModelContext<Self>) {
         self.abort_pending_cancel(terminal_view_id);
         self.ctrl_c_cancel_state.remove(&terminal_view_id);
+        self.status_texts.remove(&terminal_view_id);
         if let Some(session) = self.sessions.remove(&terminal_view_id) {
             ctx.emit(CLIAgentSessionsModelEvent::Ended {
                 terminal_view_id,
@@ -518,6 +559,13 @@ impl CLIAgentSessionsModel {
         ctx: &mut ModelContext<Self>,
     ) {
         if !self.sessions.contains_key(&terminal_view_id) {
+            return;
+        }
+
+        // Status text events only feed the pane's status area (handled by the terminal view).
+        // They must not latch `received_rich_notification` or disarm a Ctrl-C window.
+        if matches!(&event.event, CLIAgentEventType::Unknown(name) if name.as_str() == CLI_AGENT_STATUS_TEXT_EVENT)
+        {
             return;
         }
 
@@ -799,6 +847,7 @@ impl CLIAgentSessionsModel {
         // arm, and any pending window belonged to the session being replaced.
         self.abort_pending_cancel(terminal_view_id);
         self.ctrl_c_cancel_state.remove(&terminal_view_id);
+        self.status_texts.remove(&terminal_view_id);
         if let Some(old) = self.sessions.insert(terminal_view_id, session) {
             ctx.emit(CLIAgentSessionsModelEvent::Ended {
                 terminal_view_id,

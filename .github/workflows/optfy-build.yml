@@ -1,0 +1,155 @@
+# Builds the open-source channel of Warp (WarpOss.app, macOS arm64) on a fork,
+# without any Warp secrets. Ad-hoc signs the bundle and uploads it as an artifact.
+name: Optfy build (WarpOss macOS arm64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - optfy
+
+permissions:
+  contents: read
+
+concurrency:
+  group: optfy-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # script/macos/bundle builds the app with the `release-lto` cargo profile
+  # (inherits `release`: thin LTO, debug = 1, packed dSYM). Dropping debuginfo
+  # cuts build time, peak memory and disk on the hosted runner. `release-lto`
+  # inherits this from `release`. Do NOT use CARGO_PROFILE_RELEASE_LTO_* env
+  # vars: cargo reads them as `profile.release.lto` and fails to start.
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  # Skip `cargo about generate` in script/prepare_bundled_resources (no
+  # THIRD_PARTY_LICENSES.txt in the bundle). Remove this and add a step running
+  # `script/install_cargo_release_deps --no-build-deps` to generate it.
+  NO_LICENSES: "1"
+  APP_PATH: target/aarch64-apple-darwin/release-lto/bundle/osx/WarpOss.app
+
+jobs:
+  build:
+    name: Build WarpOss.app (arm64)
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - name: Check out
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      # The input classifier models are embedded at compile time (rust-embed)
+      # and live in Git LFS. Fall back to the upstream LFS store if the fork
+      # does not serve the objects.
+      - name: Fetch Git LFS objects
+        run: |
+          git lfs install --local
+          if ! git lfs pull; then
+            git remote add upstream https://github.com/warpdotdev/warp.git
+            git lfs pull upstream
+          fi
+          for model in crates/input_classifier/models/onnx/*.onnx; do
+            size="$(stat -f%z "$model")"
+            echo "$model: $size bytes"
+            if [ "$size" -lt 1000000 ]; then
+              echo "::error::$model is still a Git LFS pointer"
+              exit 1
+            fi
+          done
+
+      - name: Show machine and Xcode
+        run: |
+          sw_vers
+          sysctl -n hw.ncpu hw.memsize
+          xcode-select -p
+          xcodebuild -version
+          df -h /
+
+      # rust-toolchain.toml pins the toolchain; make sure it is installed
+      # before the cache action computes its key.
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install || rustup show
+          rustup target add aarch64-apple-darwin
+          rustc --version
+          cargo --version
+
+      # Optional speed-up: turn thin LTO off for the `release-lto` profile. This
+      # has to be a config file entry (see the note on env vars above). Delete
+      # this step to build with thin LTO like upstream.
+      - name: Disable LTO for the release-lto profile
+        run: |
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
+          printf '\n[profile.release-lto]\nlto = false\n' >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+          cat "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          key: optfy-warposs-macos-arm64
+          cache-on-failure: true
+
+      - name: Install protoc
+        run: |
+          if ! command -v protoc; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install protobuf
+          fi
+          protoc --version
+
+      # crates/warpui/build.rs compiles the Metal shaders with `xcrun metal`.
+      # Xcode 16 ships the Metal compiler; Xcode 26 needs a separate download.
+      - name: Ensure Metal compiler
+        run: |
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun -sdk macosx metal --version
+          fi
+
+      - name: Install cargo-bundle
+        run: script/install_cargo_bundle
+
+      # script/macos/bundle always builds a DMG for the app artifact and then
+      # copies it. Only the .app is wanted here, so shadow `create-dmg` with a
+      # stub that writes an empty file where the script expects the DMG.
+      - name: Stub create-dmg
+        run: |
+          mkdir -p "$RUNNER_TEMP/optfy-bin"
+          cat > "$RUNNER_TEMP/optfy-bin/create-dmg" <<'EOF'
+          #!/bin/bash
+          # Called as: create-dmg [options] <output.dmg> <source_folder>
+          count=$#
+          out="${@:$((count - 1)):1}"
+          mkdir -p "$(dirname "$out")"
+          : > "$out"
+          echo "create-dmg stub: wrote empty $out"
+          EOF
+          chmod +x "$RUNNER_TEMP/optfy-bin/create-dmg"
+          echo "$RUNNER_TEMP/optfy-bin" >> "$GITHUB_PATH"
+
+      - name: Build and bundle WarpOss.app
+        run: ./script/bundle --channel oss --nouniversal --nosign
+
+      - name: Show disk usage after build
+        if: ${{ !cancelled() }}
+        run: |
+          df -h /
+          du -sh target || true
+
+      - name: Ad-hoc sign
+        run: |
+          test -d "$APP_PATH"
+          codesign --force --deep -s - "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH" || echo "::warning::codesign verification reported problems"
+          codesign -dv "$APP_PATH" || true
+          plutil -p "$APP_PATH/Contents/Info.plist" | grep -E "CFBundleIdentifier|CFBundleName|CFBundleExecutable|warposs" || true
+
+      - name: Zip the app
+        run: ditto -c -k --keepParent "$APP_PATH" "$RUNNER_TEMP/WarpOss-macos-arm64.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: WarpOss-macos-arm64
+          path: ${{ runner.temp }}/WarpOss-macos-arm64.zip
+          if-no-files-found: error
+          retention-days: 14
