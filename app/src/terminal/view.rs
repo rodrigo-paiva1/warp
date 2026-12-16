@@ -22836,7 +22836,9 @@ impl TerminalView {
             }
             InputEvent::Escape => {
                 if self.has_active_cli_agent_input_session(ctx) {
-                    self.close_cli_agent_rich_input_and_disable_auto_toggle(ctx);
+                    // Optfy: Escape belongs to the CLI agent (interrupt, dismiss), as when typing
+                    // directly in it. The rich input stays open; ctrl-g still toggles it.
+                    self.write_user_bytes_to_pty(vec![escape_sequences::C0::ESC], ctx);
                     return;
                 }
                 if FeatureFlag::AgentView.is_enabled()
