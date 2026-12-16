@@ -462,6 +462,11 @@ impl BlocklistAIInputModel {
             return false;
         }
 
+        // Likewise, the policy decides what may switch the input to shell mode.
+        if !new_config.input_type.is_ai() && !self.policy.allows_shell_input(decision_source, ctx) {
+            return false;
+        }
+
         if self.input_config == new_config {
             self.last_ai_autodetection_source = decision_source;
             return false;

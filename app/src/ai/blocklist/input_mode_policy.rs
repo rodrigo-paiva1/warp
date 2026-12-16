@@ -73,6 +73,16 @@ pub trait InputModePolicy: 'static {
     /// `false`, `{AI, locked}` config writes are rejected.
     fn allows_locked_ai_input(&self, app: &AppContext) -> bool;
 
+    /// Whether the input may currently be switched to shell mode by `source`. When this
+    /// returns `false`, shell config writes are rejected.
+    fn allows_shell_input(
+        &self,
+        _source: Option<InputTypeAutoDetectionSource>,
+        _app: &AppContext,
+    ) -> bool {
+        true
+    }
+
     /// Whether NL autodetection is enabled for the surface's current context.
     /// This is the raw setting lookup; the model layers its own view-agnostic
     /// guards (agent-in-control, pending attachments) on top.

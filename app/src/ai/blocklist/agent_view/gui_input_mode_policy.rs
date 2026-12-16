@@ -65,6 +65,18 @@ impl InputModePolicy for GuiInputModePolicy {
             || CLIAgentSessionsModel::as_ref(app).is_input_open(self.terminal_surface_id)
     }
 
+    fn allows_shell_input(
+        &self,
+        source: Option<InputTypeAutoDetectionSource>,
+        app: &AppContext,
+    ) -> bool {
+        // In the CLI agent rich input, shell mode means "send this prompt with a leading `!`"
+        // (bash mode in Claude Code). Only a `!` typed by the user may turn it on: history
+        // selection, command autosuggestions, AI settings changes and the like must not.
+        source == Some(InputTypeAutoDetectionSource::ShellPrefix)
+            || !CLIAgentSessionsModel::as_ref(app).is_input_open(self.terminal_surface_id)
+    }
+
     fn is_autodetection_enabled(&self, app: &AppContext) -> bool {
         let ai_settings = AISettings::as_ref(app);
         if FeatureFlag::AgentView.is_enabled() {

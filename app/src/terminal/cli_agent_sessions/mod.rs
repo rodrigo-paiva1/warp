@@ -28,7 +28,7 @@ const NEEDS_INPUT_STATUS_MESSAGE: &str = "Agent requires user input";
 pub const CLI_AGENT_STATUS_TEXT_EVENT: &str = "status_text";
 
 /// Maximum number of status text lines kept and rendered per pane.
-pub const CLI_AGENT_STATUS_TEXT_MAX_LINES: usize = 6;
+pub const CLI_AGENT_STATUS_TEXT_MAX_LINES: usize = 12;
 
 /// One span of a status area line: its text and an optional sRGB colour.
 pub type CLIAgentStatusSpan = (String, Option<[u8; 3]>);
