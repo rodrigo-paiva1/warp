@@ -79,15 +79,19 @@ impl Input {
         }
 
         column.add_child(editor_element);
-        column.add_child(
-            SavePosition::new(
-                Container::new(ChildView::new(&self.agent_input_footer).finish())
-                    .with_padding_right(*TERMINAL_VIEW_PADDING_LEFT)
-                    .finish(),
-                &self.prompt_save_position_id(),
-            )
-            .finish(),
-        );
+        // When the program running in the pane supplies its own status area (rendered by the
+        // terminal view right below this input), the chip toolbar is not shown.
+        let has_own_status_area = CLIAgentSessionsModel::as_ref(app)
+            .status_text(self.terminal_view_id)
+            .is_some();
+        let footer: Box<dyn Element> = if has_own_status_area {
+            Flex::column().finish()
+        } else {
+            Container::new(ChildView::new(&self.agent_input_footer).finish())
+                .with_padding_right(*TERMINAL_VIEW_PADDING_LEFT)
+                .finish()
+        };
+        column.add_child(SavePosition::new(footer, &self.prompt_save_position_id()).finish());
 
         stack.add_child(wrap_input_with_terminal_padding_and_focus_handler(
             self.is_active_session(app),

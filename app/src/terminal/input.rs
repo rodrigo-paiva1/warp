@@ -7380,6 +7380,14 @@ impl Input {
             return Cow::Borrowed(AGENT_MODE_AI_DISABLED_AUTODETECTION_DISABLED_HINT_TEXT);
         }
 
+        // A prompt suggested by the program running in the pane replaces the generic hint
+        // (Tab on an empty input accepts it, see `input_tab`).
+        if let Some(suggestion) =
+            CLIAgentSessionsModel::as_ref(ctx).prompt_suggestion(self.terminal_view_id)
+        {
+            return Cow::Owned(suggestion.to_owned());
+        }
+
         CLIAgentSessionsModel::as_ref(ctx)
             .session(self.terminal_view_id)
             .map(|session| match session.agent {
@@ -13554,6 +13562,26 @@ impl Input {
     /// If tab is not bound to "open completion suggestions menu" nor is the suggestions menu
     /// already open, inserts a tab char into the input editor.
     fn input_tab(&mut self, ctx: &mut ViewContext<Self>) {
+        // CLI agent Rich Input: Tab on an empty input accepts the suggested prompt.
+        let cli_agent_suggestion: Option<String> = {
+            let sessions_model = CLIAgentSessionsModel::as_ref(ctx);
+            if sessions_model.is_input_open(self.terminal_view_id) {
+                sessions_model
+                    .prompt_suggestion(self.terminal_view_id)
+                    .map(|text| text.to_owned())
+            } else {
+                None
+            }
+        };
+        if let Some(suggestion) = cli_agent_suggestion {
+            let is_input_buffer_empty = self.editor.as_ref(ctx).is_empty(ctx);
+            if is_input_buffer_empty {
+                self.editor.update(ctx, |editor, ctx| {
+                    editor.set_buffer_text(&suggestion, ctx);
+                });
+                return;
+            }
+        }
         if matches!(
             self.suggestions_mode_model.as_ref(ctx).mode(),
             InputSuggestionsMode::AIContextMenu { .. }

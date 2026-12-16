@@ -30,6 +30,11 @@ pub const CLI_AGENT_STATUS_TEXT_EVENT: &str = "status_text";
 /// Maximum number of status text lines kept and rendered per pane.
 pub const CLI_AGENT_STATUS_TEXT_MAX_LINES: usize = 6;
 
+/// One span of a status area line: its text and an optional sRGB colour.
+pub type CLIAgentStatusSpan = (String, Option<[u8; 3]>);
+/// One line of the status area.
+pub type CLIAgentStatusLine = Vec<CLIAgentStatusSpan>;
+
 /// What caused a session to become [`CLIAgentSessionStatus::Blocked`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockedSource {
@@ -412,7 +417,10 @@ pub struct CLIAgentSessionsModel {
     next_ctrl_c_token: u64,
     /// Status text supplied by the program running in the pane, keyed by terminal view.
     /// Kept separate from `CLIAgentSession` like `ctrl_c_cancel_state`. See `set_status_text`.
-    status_texts: HashMap<EntityId, String>,
+    status_texts: HashMap<EntityId, Vec<CLIAgentStatusLine>>,
+    /// Prompt suggested by the program running in the pane (shown as the Rich Input
+    /// placeholder; Tab on an empty input accepts it), keyed by terminal view.
+    prompt_suggestions: HashMap<EntityId, String>,
 }
 
 impl Entity for CLIAgentSessionsModel {
@@ -429,24 +437,55 @@ impl CLIAgentSessionsModel {
             ctrl_c_cancel_state: HashMap::new(),
             next_ctrl_c_token: 0,
             status_texts: HashMap::new(),
+            prompt_suggestions: HashMap::new(),
         }
     }
 
     /// Returns the status text for this terminal's status area, if a session exists and the
     /// program running in it supplied one.
-    pub fn status_text(&self, terminal_view_id: EntityId) -> Option<&str> {
+    pub fn status_text(&self, terminal_view_id: EntityId) -> Option<&[CLIAgentStatusLine]> {
         if !self.sessions.contains_key(&terminal_view_id) {
             return None;
         }
         self.status_texts
             .get(&terminal_view_id)
+            .map(|lines| lines.as_slice())
+    }
+
+    /// Returns the prompt suggested by the program running in this terminal, if any.
+    pub fn prompt_suggestion(&self, terminal_view_id: EntityId) -> Option<&str> {
+        if !self.sessions.contains_key(&terminal_view_id) {
+            return None;
+        }
+        self.prompt_suggestions
+            .get(&terminal_view_id)
             .map(|text| text.as_str())
+    }
+
+    /// Replaces the prompt suggestion for this terminal. `None` clears it. Ignored when the
+    /// terminal has no session.
+    pub fn set_prompt_suggestion(&mut self, terminal_view_id: EntityId, text: Option<String>) {
+        if !self.sessions.contains_key(&terminal_view_id) {
+            return;
+        }
+        match text {
+            Some(text) => {
+                self.prompt_suggestions.insert(terminal_view_id, text);
+            }
+            None => {
+                self.prompt_suggestions.remove(&terminal_view_id);
+            }
+        }
     }
 
     /// Replaces the status text for this terminal. `None` clears it. Ignored when the terminal
     /// has no session. Does not touch the session status and emits no event: the caller is
     /// responsible for re-rendering.
-    pub fn set_status_text(&mut self, terminal_view_id: EntityId, text: Option<String>) {
+    pub fn set_status_text(
+        &mut self,
+        terminal_view_id: EntityId,
+        text: Option<Vec<CLIAgentStatusLine>>,
+    ) {
         if !self.sessions.contains_key(&terminal_view_id) {
             return;
         }
@@ -541,6 +580,7 @@ impl CLIAgentSessionsModel {
         self.abort_pending_cancel(terminal_view_id);
         self.ctrl_c_cancel_state.remove(&terminal_view_id);
         self.status_texts.remove(&terminal_view_id);
+        self.prompt_suggestions.remove(&terminal_view_id);
         if let Some(session) = self.sessions.remove(&terminal_view_id) {
             ctx.emit(CLIAgentSessionsModelEvent::Ended {
                 terminal_view_id,
@@ -848,6 +888,7 @@ impl CLIAgentSessionsModel {
         self.abort_pending_cancel(terminal_view_id);
         self.ctrl_c_cancel_state.remove(&terminal_view_id);
         self.status_texts.remove(&terminal_view_id);
+        self.prompt_suggestions.remove(&terminal_view_id);
         if let Some(old) = self.sessions.insert(terminal_view_id, session) {
             ctx.emit(CLIAgentSessionsModelEvent::Ended {
                 terminal_view_id,

@@ -442,6 +442,7 @@ use crate::terminal::cli_agent_sessions::{
     CLIAgentInputState, CLIAgentRichInputCloseReason, CLIAgentSession, CLIAgentSessionContext,
     CLIAgentSessionStatus, CLIAgentSessionsModel, CLIAgentSessionsModelEvent,
 };
+use crate::terminal::cli_agent_sessions::CLIAgentStatusLine;
 use crate::terminal::color::List;
 use crate::terminal::command_corrections_denylist::COMMAND_CORRECTIONS_PREFERRED_DENYLIST;
 use crate::terminal::event::{
@@ -14111,21 +14112,70 @@ impl TerminalView {
             return false;
         }
 
-        let status_text = value
-            .get("status_text")
+        // "#rrggbb" -> sRGB triple.
+        fn parse_color(value: &serde_json::Value) -> Option<[u8; 3]> {
+            let hex = value.as_str()?.strip_prefix('#')?;
+            if hex.len() != 6 || !hex.is_ascii() {
+                return None;
+            }
+            Some([
+                u8::from_str_radix(&hex[0..2], 16).ok()?,
+                u8::from_str_radix(&hex[2..4], 16).ok()?,
+                u8::from_str_radix(&hex[4..6], 16).ok()?,
+            ])
+        }
+
+        // Coloured form: "status_spans": [[["text", "#rrggbb" | null], ...], ...] (one inner
+        // array per line). Plain form: "status_text": "line 1\nline 2".
+        let mut lines: Vec<CLIAgentStatusLine> = Vec::new();
+        if let Some(span_lines) = value.get("status_spans").and_then(|spans| spans.as_array()) {
+            for span_line in span_lines.iter().take(CLI_AGENT_STATUS_TEXT_MAX_LINES) {
+                let mut parsed = CLIAgentStatusLine::new();
+                if let Some(spans) = span_line.as_array() {
+                    for span in spans {
+                        let Some(text) = span.get(0).and_then(|text| text.as_str()) else {
+                            continue;
+                        };
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let color = span.get(1).and_then(parse_color);
+                        parsed.push((text.to_owned(), color));
+                    }
+                }
+                lines.push(parsed);
+            }
+        } else if let Some(text) = value.get("status_text").and_then(|text| text.as_str()) {
+            for line in text.lines().take(CLI_AGENT_STATUS_TEXT_MAX_LINES) {
+                lines.push(vec![(line.to_owned(), None)]);
+            }
+        }
+        let has_text = lines
+            .iter()
+            .any(|line| line.iter().any(|(text, _)| !text.trim().is_empty()));
+        let status_lines = if has_text { Some(lines) } else { None };
+
+        let suggestion: Option<String> = value
+            .get("suggestion")
             .and_then(|text| text.as_str())
-            .map(|text| {
-                text.lines()
-                    .take(CLI_AGENT_STATUS_TEXT_MAX_LINES)
-                    .collect::<Vec<&str>>()
-                    .join("\n")
-            })
-            .filter(|text| !text.trim().is_empty());
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty());
 
         let view_id = self.view_id;
+        let previous_suggestion: Option<String> = CLIAgentSessionsModel::as_ref(ctx)
+            .prompt_suggestion(view_id)
+            .map(|text| text.to_owned());
+        let suggestion_changed = previous_suggestion != suggestion;
         CLIAgentSessionsModel::handle(ctx).update(ctx, |sessions_model, _| {
-            sessions_model.set_status_text(view_id, status_text);
+            sessions_model.set_status_text(view_id, status_lines);
+            sessions_model.set_prompt_suggestion(view_id, suggestion);
         });
+        if suggestion_changed {
+            // The suggestion is the Rich Input placeholder: refresh it.
+            self.input.update(ctx, |input, ctx| {
+                input.set_zero_state_hint_text(ctx);
+            });
+        }
         ctx.notify();
         true
     }
@@ -25386,7 +25436,7 @@ impl TerminalView {
     /// Returns `None` when there is no session or no text. Plain elements only, so the area
     /// cannot take focus or handle clicks.
     fn render_cli_agent_status_text(&self, app: &AppContext) -> Option<Box<dyn Element>> {
-        let status_text = CLIAgentSessionsModel::as_ref(app).status_text(self.view_id)?;
+        let status_lines = CLIAgentSessionsModel::as_ref(app).status_text(self.view_id)?;
         let appearance = Appearance::as_ref(app);
         let text_color: ColorU = appearance
             .theme()
@@ -25394,22 +25444,37 @@ impl TerminalView {
             .into();
 
         let mut lines = Flex::column();
-        for line in status_text.lines().take(CLI_AGENT_STATUS_TEXT_MAX_LINES) {
-            let line = if line.is_empty() {
-                " ".to_owned()
-            } else {
-                line.to_owned()
-            };
-            lines.add_child(
-                Text::new_inline(
-                    line,
-                    appearance.monospace_font_family(),
-                    appearance.monospace_font_size(),
-                )
-                .with_style(Properties::default().weight(appearance.monospace_font_weight()))
-                .with_color(text_color)
-                .finish(),
-            );
+        for status_line in status_lines.iter().take(CLI_AGENT_STATUS_TEXT_MAX_LINES) {
+            let mut row = Flex::row();
+            if status_line.is_empty() {
+                row.add_child(
+                    Text::new_inline(
+                        " ".to_owned(),
+                        appearance.monospace_font_family(),
+                        appearance.monospace_font_size(),
+                    )
+                    .with_style(Properties::default().weight(appearance.monospace_font_weight()))
+                    .with_color(text_color)
+                    .finish(),
+                );
+            }
+            for (span_text, span_color) in status_line.iter() {
+                let color: ColorU = match span_color {
+                    Some(rgb) => ColorU::new(rgb[0], rgb[1], rgb[2], 255),
+                    None => text_color,
+                };
+                row.add_child(
+                    Text::new_inline(
+                        span_text.clone(),
+                        appearance.monospace_font_family(),
+                        appearance.monospace_font_size(),
+                    )
+                    .with_style(Properties::default().weight(appearance.monospace_font_weight()))
+                    .with_color(color)
+                    .finish(),
+                );
+            }
+            lines.add_child(row.finish());
         }
 
         Some(
