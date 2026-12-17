@@ -438,7 +438,8 @@ use crate::terminal::cli_agent_sessions::listener::{CLIAgentSessionListener, is_
 #[cfg(not(target_family = "wasm"))]
 use crate::terminal::cli_agent_sessions::plugin_manager::{PluginModalKind, plugin_manager_for};
 use crate::terminal::cli_agent_sessions::{
-    CLI_AGENT_STATUS_TEXT_EVENT, CLI_AGENT_STATUS_TEXT_MAX_LINES, CLIAgentInputEntrypoint,
+    CLI_AGENT_STATUS_TEXT_EVENT, CLI_AGENT_STATUS_TEXT_MAX_LINES, CLIAgentCommand,
+    CLIAgentInputEntrypoint, clean_copied_text,
     CLIAgentInputState, CLIAgentRichInputCloseReason, CLIAgentSession, CLIAgentSessionContext,
     CLIAgentSessionStatus, CLIAgentSessionsModel, CLIAgentSessionsModelEvent,
 };
@@ -14161,6 +14162,23 @@ impl TerminalView {
             .map(|text| text.trim().to_owned())
             .filter(|text| !text.is_empty());
 
+        // "commands": [["/name", "description"], ...]. Sent now and then; missing means unchanged.
+        let commands: Option<Vec<CLIAgentCommand>> = value
+            .get("commands")
+            .and_then(|commands| commands.as_array())
+            .map(|commands| {
+                commands
+                    .iter()
+                    .take(200)
+                    .filter_map(|command| {
+                        let name = command.get(0)?.as_str()?;
+                        let description = command.get(1)?.as_str()?;
+                        name.starts_with('/')
+                            .then(|| (name.to_owned(), description.to_owned()))
+                    })
+                    .collect()
+            });
+
         let view_id = self.view_id;
         let previous_suggestion: Option<String> = CLIAgentSessionsModel::as_ref(ctx)
             .prompt_suggestion(view_id)
@@ -14169,6 +14187,9 @@ impl TerminalView {
         CLIAgentSessionsModel::handle(ctx).update(ctx, |sessions_model, _| {
             sessions_model.set_status_text(view_id, status_lines);
             sessions_model.set_prompt_suggestion(view_id, suggestion);
+            if let Some(commands) = commands {
+                sessions_model.set_agent_commands(view_id, commands);
+            }
         });
         if suggestion_changed {
             // The suggestion is the Rich Input placeholder: refresh it.
@@ -17534,6 +17555,17 @@ impl TerminalView {
         input_mode.is_inverted_blocklist()
     }
 
+    /// Optfy: text copied from a CLI agent pane comes out ready to paste into a message.
+    /// Must not lock the terminal model: callers may be holding it.
+    fn clean_cli_agent_copy(&self, text: String, ctx: &AppContext) -> String {
+        let sessions_model = CLIAgentSessionsModel::as_ref(ctx);
+        if sessions_model.session(self.view_id).is_none() {
+            return text;
+        }
+        let has_viewer = sessions_model.status_text(self.view_id).is_some();
+        clean_copied_text(&text, self.size_info.columns(), has_viewer)
+    }
+
     fn copy(&mut self, ctx: &mut ViewContext<Self>) {
         // First check if there's selected text in the CLI subagent views
         for subagent_view in self.cli_subagent_views.values() {
@@ -17563,6 +17595,7 @@ impl TerminalView {
             ctx,
         ) {
             if !selected.is_empty() {
+                let selected = self.clean_cli_agent_copy(selected, ctx);
                 ctx.clipboard()
                     .write(ClipboardContent::plain_text(selected));
             }
@@ -19393,6 +19426,7 @@ impl TerminalView {
         let selected_text =
             model.selection_to_string(semantic_selection, self.is_inverted_blocklist(ctx), ctx);
         if let Some(selected) = selected_text {
+            let selected = self.clean_cli_agent_copy(selected, ctx);
             selection_settings.update(ctx, |selection_settings, ctx| {
                 selection_settings
                     .maybe_copy_on_select(ClipboardContent::plain_text(selected), ctx);
@@ -22430,6 +22464,7 @@ impl TerminalView {
             let selected_text =
                 model.selection_to_string(semantic_selection, self.is_inverted_blocklist(ctx), ctx);
             if let Some(selected_text) = selected_text {
+                let selected_text = self.clean_cli_agent_copy(selected_text, ctx);
                 ctx.clipboard()
                     .write(ClipboardContent::plain_text(selected_text));
             }

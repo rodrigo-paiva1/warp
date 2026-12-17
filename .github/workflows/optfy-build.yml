@@ -143,6 +143,8 @@ jobs:
           test -d "$APP_PATH"
           plutil -replace CFBundleName -string "Warp Optfy" "$APP_PATH/Contents/Info.plist"
           plutil -replace CFBundleDisplayName -string "Warp Optfy" "$APP_PATH/Contents/Info.plist"
+          # Read by ~/.optfy/conversa.sh: this build understands the wrap marks of the viewer.
+          plutil -replace OptfyCopia -string "1" "$APP_PATH/Contents/Info.plist"
           mv "$APP_PATH" "$(dirname "$APP_PATH")/Warp Optfy.app"
           echo "APP_PATH=$(dirname "$APP_PATH")/Warp Optfy.app" >> "$GITHUB_ENV"
           du -sh "$(dirname "$APP_PATH")/Warp Optfy.app"

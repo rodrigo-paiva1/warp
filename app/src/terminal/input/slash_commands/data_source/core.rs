@@ -49,7 +49,9 @@ const SCORE_MULTIPLIER: OrderedFloat<f64> = OrderedFloat(1000.0);
 /// Slash commands that are available in CLI agent rich input mode.
 /// Add command names here to make them accessible when composing prompts
 /// for a running CLI agent (Claude Code, Codex, etc.).
-const CLI_AGENT_INPUT_ALLOWED_COMMANDS: &[&str] = &["/prompts", "/skills"];
+///
+/// Optfy: none. The menu shows the agent's own commands instead (see `agent_commands`).
+const CLI_AGENT_INPUT_ALLOWED_COMMANDS: &[&str] = &[];
 
 fn split_command_and_argument(buffer: &str) -> (&str, Option<&str>) {
     buffer
@@ -513,6 +515,42 @@ pub trait SlashCommandDataSource {
         results
     }
 
+    /// Optfy: slash commands of the CLI agent running in the pane that match `query_text` (all of
+    /// them, in alphabetical order from the top, when it is empty).
+    fn agent_commands(&self, query_text: &str, app: &AppContext) -> Vec<InlineItem> {
+        if query_text.contains(' ') {
+            return Vec::new();
+        }
+        let mut commands =
+            CLIAgentSessionsModel::as_ref(app).slash_commands(self.terminal_view_id());
+        // Highest priority last.
+        commands.sort_by(|a, b| b.0.cmp(&a.0));
+        commands
+            .into_iter()
+            .filter_map(|(name, description)| {
+                if query_text.is_empty() {
+                    return Some(InlineItem::from_agent_command(name, description, app));
+                }
+                let matched = SlashCommandFuzzyMatchResult::try_match(query_text, &name, None)?;
+                let score = matched.score();
+                if query_text.len() > 1 && score <= 25.0 {
+                    return None;
+                }
+                let prefix_boost = prefix_match_bonus(query_text, &name);
+                let length_boost = 1. / name.len() as f64;
+                Some(
+                    InlineItem::from_agent_command(name, description, app)
+                        .with_name_match_result(matched.name_match_result)
+                        .with_score(
+                            OrderedFloat(score) * SCORE_MULTIPLIER
+                                + OrderedFloat(prefix_boost) * SCORE_MULTIPLIER
+                                + OrderedFloat(length_boost),
+                        ),
+                )
+            })
+            .collect()
+    }
+
     /// Fuzzy-match skills for the current working directory against `query_text`. Returns an empty
     /// vector when skills are globally unavailable. The caller decides whether skills apply for its
     /// surface (e.g. GUI hides them in cloud mode).
@@ -666,6 +704,21 @@ impl InlineItem {
             icon_path: command.supported_surfaces.gui_icon_path(),
             name: command.name.to_owned(),
             description: Some(command.description.to_owned()),
+            font_family: appearance.monospace_font_family(),
+            name_match_result: None,
+            description_match_result: None,
+            score: OrderedFloat(f64::MIN),
+            compact_layout: false,
+        }
+    }
+
+    fn from_agent_command(name: String, description: String, app: &AppContext) -> Self {
+        let appearance = Appearance::as_ref(app);
+        Self {
+            action: AcceptSlashCommandOrSavedPrompt::AgentCommand { name: name.clone() },
+            icon_path: Some(WarpIcon::ClaudeLogo.into()),
+            name,
+            description: Some(description),
             font_family: appearance.monospace_font_family(),
             name_match_result: None,
             description_match_result: None,

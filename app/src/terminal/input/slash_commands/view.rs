@@ -50,6 +50,12 @@ pub enum SlashCommandsEvent {
         reference: SkillReference,
         name: String,
     },
+    /// Optfy: a slash command of the CLI agent running in the pane. `insert_only` (Tab) writes
+    /// it in the input instead of running it.
+    SelectedAgentCommand {
+        name: String,
+        insert_only: bool,
+    },
 }
 
 /// Wrapper around `InlineMenuView` specialized for slash commands.
@@ -203,6 +209,12 @@ impl InlineSlashCommandView {
                 ctx.emit(SlashCommandsEvent::SelectedSkill {
                     reference: reference.clone(),
                     name: name.clone(),
+                });
+            }
+            AcceptSlashCommandOrSavedPrompt::AgentCommand { name } => {
+                ctx.emit(SlashCommandsEvent::SelectedAgentCommand {
+                    name: name.clone(),
+                    insert_only: cmd_or_ctrl_enter,
                 });
             }
         }

@@ -337,6 +337,7 @@ impl SyncDataSource for GuiSlashCommandDataSource {
 
         let query_text = query.text.trim().to_lowercase();
         let mut results = self.match_active_commands(&query_text, app);
+        results.extend(self.agent_commands(&query_text, app));
         // Skills invoke locally, so they're hidden on any cloud pane (live viewer,
         // disconnected follow-up, or read-only tombstone).
         if !self.is_cloud_mode(app) {

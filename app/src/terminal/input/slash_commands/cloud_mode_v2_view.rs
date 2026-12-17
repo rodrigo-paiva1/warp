@@ -119,7 +119,8 @@ impl Section {
 
     fn for_action(action: &AcceptSlashCommandOrSavedPrompt) -> Self {
         match action {
-            AcceptSlashCommandOrSavedPrompt::SlashCommand { .. } => Self::Commands,
+            AcceptSlashCommandOrSavedPrompt::SlashCommand { .. }
+            | AcceptSlashCommandOrSavedPrompt::AgentCommand { .. } => Self::Commands,
             AcceptSlashCommandOrSavedPrompt::Skill { .. } => Self::Skills,
             AcceptSlashCommandOrSavedPrompt::SavedPrompt { .. } => Self::Prompts,
         }
@@ -544,6 +545,12 @@ impl CloudModeV2SlashCommandView {
                 ctx.emit(SlashCommandsEvent::SelectedSkill {
                     reference: reference.clone(),
                     name: name.clone(),
+                });
+            }
+            AcceptSlashCommandOrSavedPrompt::AgentCommand { name } => {
+                ctx.emit(SlashCommandsEvent::SelectedAgentCommand {
+                    name: name.clone(),
+                    insert_only: cmd_or_ctrl_enter,
                 });
             }
         }

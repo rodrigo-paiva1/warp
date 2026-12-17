@@ -13595,6 +13595,15 @@ impl Input {
             });
             return;
         }
+        // CLI agent Rich Input: Tab writes the highlighted slash command without running it.
+        if CLIAgentSessionsModel::as_ref(ctx).is_input_open(self.terminal_view_id)
+            && self.suggestions_mode_model.as_ref(ctx).is_slash_commands()
+        {
+            self.inline_slash_commands_view.update(ctx, |view, ctx| {
+                view.accept_selected_item(true, ctx);
+            });
+            return;
+        }
         // We have to manually check if "tab" is bound to
         // `InputAction::MaybeOpenCompletionSuggestions` here because the child `EditorView`
         // handles the actual tab keypress event -- the handler method attached to the

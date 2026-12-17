@@ -85,6 +85,10 @@ pub enum AcceptSlashCommandOrSavedPrompt {
         reference: SkillReference,
         name: String,
     },
+    /// Optfy: a slash command of the CLI agent running in the pane. `name` includes the slash.
+    AgentCommand {
+        name: String,
+    },
 }
 impl InlineMenuAction for AcceptSlashCommandOrSavedPrompt {
     const MENU_TYPE: InlineMenuType = InlineMenuType::SlashCommands;
@@ -446,6 +450,21 @@ impl Input {
                     editor.set_buffer_text(format!("/{name} ").as_str(), ctx);
                 });
                 self.close_slash_commands_menu(ctx);
+            }
+            SlashCommandsEvent::SelectedAgentCommand { name, insert_only } => {
+                // `/clear` only runs when fully typed: a partial match must not lose the context.
+                let insert_only = *insert_only
+                    || (name == "/clear"
+                        && self.editor.as_ref(ctx).buffer_text(ctx).trim() != "/clear");
+                self.close_slash_commands_menu(ctx);
+                if insert_only {
+                    self.editor.update(ctx, |editor, ctx| {
+                        editor.set_buffer_text(format!("{name} ").as_str(), ctx);
+                    });
+                } else {
+                    // The terminal view sends it to the agent and clears the buffer.
+                    ctx.emit(Event::SubmitCLIAgentInput { text: name.clone() });
+                }
             }
         }
     }

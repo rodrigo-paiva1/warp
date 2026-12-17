@@ -4275,6 +4275,11 @@ impl TuiTerminalSessionView {
                     input.set_text(&format!("/{name} "), ctx);
                 });
             }
+            AcceptSlashCommandOrSavedPrompt::AgentCommand { name } => {
+                self.input_view.update(ctx, |input, ctx| {
+                    input.set_text(&format!("{name} "), ctx);
+                });
+            }
         }
         ctx.notify();
     }

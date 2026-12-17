@@ -1,3 +1,4 @@
+mod clean_copy;
 pub mod event;
 pub mod listener;
 #[cfg(not(target_family = "wasm"))]
@@ -11,6 +12,7 @@ use warp_core::execution_mode::AppExecutionMode;
 use warpui::r#async::SpawnedFutureHandle;
 use warpui::{Entity, EntityId, ModelContext, ModelHandle, SingletonEntity};
 
+pub use self::clean_copy::clean_copied_text;
 use self::listener::CLIAgentSessionListener;
 use super::CLIAgent;
 use crate::ai::blocklist::InputConfig;
@@ -34,6 +36,80 @@ pub const CLI_AGENT_STATUS_TEXT_MAX_LINES: usize = 12;
 pub type CLIAgentStatusSpan = (String, Option<[u8; 3]>);
 /// One line of the status area.
 pub type CLIAgentStatusLine = Vec<CLIAgentStatusSpan>;
+
+/// Slash command of the program running in a pane: its name, with the slash, and a description.
+pub type CLIAgentCommand = (String, String);
+
+/// Claude Code's own slash commands, for the Rich Input menu. `/exit` and `/logout` are left out
+/// on purpose: a wrong Enter there would end the session.
+pub const CLAUDE_COMMANDS: &[(&str, &str)] = &[
+    ("/add-dir", "Add a working directory"),
+    ("/advisor", "Let Claude consult a stronger model at key moments"),
+    ("/artifacts", "Browse your published and shared artifacts"),
+    ("/autocompact", "Set how full the context gets before auto-summarizing"),
+    ("/background", "Send this session to the background and free the terminal"),
+    ("/branch", "Create a branch of the current conversation at this point"),
+    ("/btw", "Ask a side question without interrupting Claude"),
+    ("/cd", "Move this session to a new working directory"),
+    ("/changelog", "View release notes"),
+    ("/clear", "Start a new session with empty context; the old one stays in /resume"),
+    ("/code-review", "Review the current diff or a PR for bugs"),
+    ("/color", "Set the prompt bar color for this session"),
+    ("/compact", "Free up context by summarizing the conversation so far"),
+    ("/config", "Open settings"),
+    ("/context", "Show what fills the context"),
+    ("/copy", "Copy the last response to clipboard"),
+    ("/debug", "Turn on debug logging and investigate problems"),
+    ("/deep-research", "Deep research with several web searches"),
+    ("/diff", "Show uncommitted changes"),
+    ("/doctor", "Health-check your setup and fix issues"),
+    ("/effort", "Set the model's effort level"),
+    ("/export", "Export this session to a file or clipboard"),
+    ("/fast", "Toggle fast mode"),
+    ("/feedback", "Send feedback to Anthropic or report a bug"),
+    ("/focus", "Toggle focus view: just your prompt, summary, and response"),
+    ("/fork", "Copy this conversation into a new background session"),
+    ("/goal", "Set a goal Claude checks before stopping"),
+    ("/help", "Show help and available commands"),
+    ("/hooks", "View hook configurations for tool events"),
+    ("/init", "Initialize a new CLAUDE.md file"),
+    ("/insights", "Generate a report analyzing your Claude Code sessions"),
+    ("/keybindings", "Open your keyboard shortcuts file"),
+    ("/list-agents", "List subagents, teammates, and other Claude sessions"),
+    ("/login", "Sign in with your Anthropic account"),
+    ("/loop", "Repeat a prompt or command on an interval"),
+    ("/mcp", "Manage MCP servers"),
+    ("/memory", "Edit CLAUDE.md files and memory settings"),
+    ("/model", "Switch model"),
+    ("/output-style", "List output styles or switch to one"),
+    ("/permissions", "Manage allow and deny tool permission rules"),
+    ("/plan", "Write a new plan, or open the last one"),
+    ("/plugin", "Manage Claude Code plugins"),
+    ("/recap", "Generate a one-line session recap now"),
+    ("/reload-skills", "Pick up skills added or changed during this session"),
+    ("/remote-control", "Control this session from claude.ai or the mobile app"),
+    ("/rename", "Rename the current conversation"),
+    ("/restart", "Restart Claude Code and keep this session"),
+    ("/resume", "Resume a previous session"),
+    ("/rewind", "Restore earlier code, conversation, or both"),
+    ("/run", "Launch this project's app to see your change working"),
+    ("/schedule", "Create and manage scheduled tasks that run in the cloud"),
+    ("/security-review", "Complete a security review of the pending changes"),
+    ("/ship", "Open a pull request, review your change, then watch it"),
+    ("/simplify", "Clean up the changed code without changing behavior"),
+    ("/skills", "List available skills"),
+    ("/status", "Show version, account, model and MCP servers"),
+    ("/statusline", "Set up the status line"),
+    ("/steward", "Watch your open pull request and fix what comes up"),
+    ("/subtask", "Send a subagent off with your full context"),
+    ("/tasks", "View and manage this session's background work"),
+    ("/teleport", "Resume a cloud session here"),
+    ("/theme", "Change the theme"),
+    ("/tui", "Set the terminal UI renderer (classic or fullscreen)"),
+    ("/usage", "Show session cost, plan usage, and activity stats"),
+    ("/verify", "Try your change and report if it works"),
+    ("/workflows", "Browse running and completed workflows"),
+];
 
 /// What caused a session to become [`CLIAgentSessionStatus::Blocked`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -421,6 +497,9 @@ pub struct CLIAgentSessionsModel {
     /// Prompt suggested by the program running in the pane (shown as the Rich Input
     /// placeholder; Tab on an empty input accepts it), keyed by terminal view.
     prompt_suggestions: HashMap<EntityId, String>,
+    /// Extra slash commands (skills, custom commands) supplied by the program running in the
+    /// pane, keyed by terminal view.
+    agent_commands: HashMap<EntityId, Vec<CLIAgentCommand>>,
 }
 
 impl Entity for CLIAgentSessionsModel {
@@ -438,6 +517,7 @@ impl CLIAgentSessionsModel {
             next_ctrl_c_token: 0,
             status_texts: HashMap::new(),
             prompt_suggestions: HashMap::new(),
+            agent_commands: HashMap::new(),
         }
     }
 
@@ -450,6 +530,38 @@ impl CLIAgentSessionsModel {
         self.status_texts
             .get(&terminal_view_id)
             .map(|lines| lines.as_slice())
+    }
+
+    /// Slash commands for the Rich Input menu: Claude's own plus those supplied by the program.
+    /// Empty unless the Rich Input is open for a Claude session.
+    pub fn slash_commands(&self, terminal_view_id: EntityId) -> Vec<CLIAgentCommand> {
+        let is_claude = self
+            .session(terminal_view_id)
+            .is_some_and(|session| matches!(session.agent, CLIAgent::Claude));
+        if !is_claude || !self.is_input_open(terminal_view_id) {
+            return Vec::new();
+        }
+        let mut commands: Vec<CLIAgentCommand> = CLAUDE_COMMANDS
+            .iter()
+            .map(|(name, description)| ((*name).to_owned(), (*description).to_owned()))
+            .collect();
+        for command in self.agent_commands.get(&terminal_view_id).into_iter().flatten() {
+            if !commands.iter().any(|(name, _)| *name == command.0) {
+                commands.push(command.clone());
+            }
+        }
+        commands
+    }
+
+    /// Replaces the extra slash commands for this terminal. Ignored when it has no session.
+    pub fn set_agent_commands(
+        &mut self,
+        terminal_view_id: EntityId,
+        commands: Vec<CLIAgentCommand>,
+    ) {
+        if self.sessions.contains_key(&terminal_view_id) {
+            self.agent_commands.insert(terminal_view_id, commands);
+        }
     }
 
     /// Returns the prompt suggested by the program running in this terminal, if any.
@@ -581,6 +693,7 @@ impl CLIAgentSessionsModel {
         self.ctrl_c_cancel_state.remove(&terminal_view_id);
         self.status_texts.remove(&terminal_view_id);
         self.prompt_suggestions.remove(&terminal_view_id);
+        self.agent_commands.remove(&terminal_view_id);
         if let Some(session) = self.sessions.remove(&terminal_view_id) {
             ctx.emit(CLIAgentSessionsModelEvent::Ended {
                 terminal_view_id,
@@ -889,6 +1002,7 @@ impl CLIAgentSessionsModel {
         self.ctrl_c_cancel_state.remove(&terminal_view_id);
         self.status_texts.remove(&terminal_view_id);
         self.prompt_suggestions.remove(&terminal_view_id);
+        self.agent_commands.remove(&terminal_view_id);
         if let Some(old) = self.sessions.insert(terminal_view_id, session) {
             ctx.emit(CLIAgentSessionsModelEvent::Ended {
                 terminal_view_id,
